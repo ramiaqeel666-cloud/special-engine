@@ -1,4 +1,4 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar, longtext, boolean } from "drizzle-orm/mysql-core";
+import { int, index, mysqlEnum, mysqlTable, text, timestamp, varchar, longtext, boolean } from "drizzle-orm/mysql-core";
 
 export const users = mysqlTable("users", {
   id: int("id").autoincrement().primaryKey(),
@@ -42,3 +42,12 @@ export const accessCodes = mysqlTable("access_codes", {
   lastUsedAt: timestamp("lastUsedAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
+export const siteNotifications = mysqlTable("site_notifications", {
+  id: int("id").autoincrement().primaryKey(),
+  title: varchar("title", { length: 120 }).notNull(),
+  message: text("message").notNull(),
+  kind: mysqlEnum("kind", ["info", "success", "warning"]).default("info").notNull(),
+  active: boolean("active").default(true).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+}, table => ({ activeCreatedIdx: index("site_notifications_active_created_idx").on(table.active, table.createdAt) }));

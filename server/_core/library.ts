@@ -5,6 +5,7 @@ import { SignJWT, jwtVerify } from "jose";
 import { parse as parseCookies } from "cookie";
 import { invokeLLM } from "./llm";
 import { ENV } from "./env";
+import { mountNotificationRoutes, type NotificationStore, type SiteNotification } from "./notificationRoutes";
 
 const pool = process.env.DATABASE_URL ? mysql.createPool(process.env.DATABASE_URL!) : null;
 const cookie = "madarik_session";
@@ -69,6 +70,19 @@ async function generateBook(id:number){
 const activeGenerations=new Set<number>();
 function startGeneration(id:number){if(activeGenerations.has(id))return;activeGenerations.add(id);void generateBook(id).finally(()=>activeGenerations.delete(id));}
 
+let notificationSchemaReady: Promise<void> | null = null;
+function ensureNotificationSchema(){
+ notificationSchemaReady ??= query("CREATE TABLE IF NOT EXISTS site_notifications (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,title VARCHAR(120) NOT NULL,message TEXT NOT NULL,kind ENUM('info','success','warning') NOT NULL DEFAULT 'info',active BOOLEAN NOT NULL DEFAULT TRUE,createdAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,updatedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,INDEX site_notifications_active_created_idx(active,createdAt))").then(()=>undefined).catch(error=>{notificationSchemaReady=null;throw error;});
+ return notificationSchemaReady;
+}
+const notificationFromRow=(row:any):SiteNotification=>({...row,id:Number(row.id),active:row.active===true||row.active===1});
+const notificationStore:NotificationStore={
+ async listAll(){await ensureNotificationSchema();const rows=await query<any>("SELECT id,title,message,kind,active,createdAt,updatedAt FROM site_notifications ORDER BY createdAt DESC,id DESC");return rows.map(notificationFromRow);},
+ async listActive(){await ensureNotificationSchema();const rows=await query<any>("SELECT id,title,message,kind,active,createdAt,updatedAt FROM site_notifications WHERE active=1 ORDER BY createdAt DESC,id DESC");return rows.map(notificationFromRow);},
+ async create(input){await ensureNotificationSchema();const result:any=await query("INSERT INTO site_notifications(title,message,kind,active,createdAt,updatedAt) VALUES(?,?,?,?,NOW(),NOW())",[input.title,input.message,input.kind,input.active?1:0]);const rows=await query<any>("SELECT id,title,message,kind,active,createdAt,updatedAt FROM site_notifications WHERE id=?",[result.insertId]);return notificationFromRow(rows[0]);},
+ async update(id,patch){await ensureNotificationSchema();const columns:{[key:string]:string}={title:"title",message:"message",kind:"kind",active:"active"};const fields:string[]=[];const values:any[]=[];for(const [key,value] of Object.entries(patch)){const column=columns[key];if(!column)continue;fields.push(`${column}=?`);values.push(key==="active"?(value?1:0):value);}if(fields.length)await query(`UPDATE site_notifications SET ${fields.join(",")},updatedAt=NOW() WHERE id=?`,[...values,id]);const rows=await query<any>("SELECT id,title,message,kind,active,createdAt,updatedAt FROM site_notifications WHERE id=?",[id]);return rows[0]?notificationFromRow(rows[0]):null;},
+};
+
 async function translateBook(id:number){
  try{
    const b=(await query<any>("SELECT id,title,sourceText FROM books WHERE id=?",[id]))[0]; if(!b)throw new Error("الكتاب غير موجود.");
@@ -86,9 +100,10 @@ async function translateBook(id:number){
 }
 
 export function registerLibrary(app:Express){
- app.use("/api/library",csrf);
- app.use((req,res,next)=>{if(req.path.startsWith("/api/library"))res.setHeader("Cache-Control","no-store");next();});
- app.get("/api/library/me",async(req,res)=>res.json({user:await identity(req)}));
+	app.use("/api/library",csrf);
+	app.use((req,res,next)=>{if(req.path.startsWith("/api/library"))res.setHeader("Cache-Control","no-store");next();});
+	mountNotificationRoutes(app,identity,notificationStore);
+	app.get("/api/library/me",async(req,res)=>res.json({user:await identity(req)}));
  app.post("/api/library/login",async(req,res)=>{if(limited(req,res))return;const {kind,code}=req.body||{};if(typeof code!=="string"||code.length>100){res.status(400).json({error:"أدخل الرمز."});return;}try{
    if(kind==="admin"){const secret=process.env.APP_ADMIN_ACCESS_CODE||"";if(secret.length<16||!constantTimeEq(code,secret)){res.status(401).json({error:"رمز الإدارة غير صحيح أو لم يضبطه المالك بعد."});return;}const token=await sign("admin");res.cookie(cookie,token,{httpOnly:true,secure:true,sameSite:"none",path:"/",maxAge:12*60*60_000});res.json({user:{role:"admin",label:"المالك"},token});return;}
    const rows=await query<any>("SELECT id,label,expiresAt,active FROM access_codes WHERE codeHash=?",[hash(code)]);const c=rows[0];if(!c||!c.active||new Date(c.expiresAt)<=new Date()){res.status(401).json({error:"الرمز غير صالح أو انتهى اشتراكه."});return;}const token=await sign("member",c.id,new Date(c.expiresAt));await query("UPDATE access_codes SET lastUsedAt=NOW() WHERE id=?",[c.id]);res.cookie(cookie,token,{httpOnly:true,secure:true,sameSite:"none",path:"/",maxAge:Math.max(1,new Date(c.expiresAt).getTime()-Date.now())});res.json({user:{role:"member",label:c.label,expiresAt:c.expiresAt},token});
