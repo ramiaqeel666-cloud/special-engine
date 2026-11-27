@@ -6,15 +6,16 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 type User={role:"admin"|"member";label?:string;expiresAt?:string};
 type Q={question:string;options:string[];answerIndex:number;explanation:string;topic:string;origin:string};
 type Book={id:number;title:string;author:string;questionCount:number;visibility:string;status:string;progress:number;summary?:string;questions:Q[];generationError?:string};
-const api=async(path:string,method="GET",body?:any)=>{const r=await fetch(`/api/library${path}`,{method,credentials:"include",headers:{"x-madarik-client":"web-app",...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined});const d=await r.json();if(!r.ok)throw new Error(d.error||"تعذر تنفيذ الطلب.");return d;};
+const sessionToken=()=>{try{return sessionStorage.getItem("madarik-session");}catch{return null;}};
+const api=async(path:string,method="GET",body?:any)=>{const token=sessionToken();const r=await fetch(`/api/library${path}`,{method,credentials:"include",headers:{"x-madarik-client":"web-app",...(token?{Authorization:`Bearer ${token}`}:{}) ,...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined});const d=await r.json();if(!r.ok)throw new Error(d.error||"تعذر تنفيذ الطلب.");return d;};
 function savePdf(){window.print();}
 export default function Home(){
  const [user,setUser]=useState<User|null>(null),[loading,setLoading]=useState(true),[mode,setMode]=useState<"member"|"admin">("member"),[code,setCode]=useState(""),[error,setError]=useState(""),[books,setBooks]=useState<Book[]>([]),[selected,setSelected]=useState<Book|null>(null),[tab,setTab]=useState("books"),[codes,setCodes]=useState<any[]>([]),[notice,setNotice]=useState(""),[busy,setBusy]=useState(false);
  const refresh=async()=>{const d=await api("/books");setBooks(d.books);if(selected){const b=d.books.find((x:Book)=>x.id===selected.id);if(b)setSelected(b);}};
  useEffect(()=>{api("/me").then(async d=>{setUser(d.user);if(d.user){await refresh();if(d.user.role==="admin")setCodes((await api("/codes")).codes);}}).catch(e=>setError(e.message)).finally(()=>setLoading(false));},[]);
  useEffect(()=>{if(!user?.role||user.role!=="admin")return;const t=setInterval(()=>refresh().catch(()=>{}),5000);return()=>clearInterval(t);},[user?.role]);
- const signIn=async(e:any)=>{e.preventDefault();setError("");setBusy(true);try{const d=await api("/login","POST",{kind:mode,code});setUser(d.user);setCode("");await refresh();if(d.user.role==="admin")setCodes((await api("/codes")).codes);}catch(x:any){setError(x.message);}finally{setBusy(false);}};
- const logout=async()=>{await api("/logout","POST",{});setUser(null);setSelected(null);};
+ const signIn=async(e:any)=>{e.preventDefault();setError("");setBusy(true);try{const d=await api("/login","POST",{kind:mode,code});if(d.token)sessionStorage.setItem("madarik-session",d.token);setUser(d.user);setCode("");await refresh();if(d.user.role==="admin")setCodes((await api("/codes")).codes);}catch(x:any){setError(x.message);}finally{setBusy(false);}};
+ const logout=async()=>{await api("/logout","POST",{});try{sessionStorage.removeItem("madarik-session");}catch{}setUser(null);setSelected(null);};
  const addBook=async(e:any)=>{e.preventDefault();setBusy(true);setError("");try{const form=e.currentTarget;const file:File=form.file.files[0];if(!file)throw new Error("اختر PDF نصياً أو ملف TXT.");let text="";
    if(file.name.toLowerCase().endsWith(".txt")){text=await file.text();}
    else {const doc=await pdfjs.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise;const pages:string[]=[];for(let i=1;i<=doc.numPages;i++){const p=await doc.getPage(i);const c=await p.getTextContent();pages.push(c.items.map((x:any)=>x.str).join(" "));if(i%25===0)setNotice(`استخراج نص الكتاب: ${i} من ${doc.numPages} صفحة`);}text=pages.join("\n\n");}
