@@ -15,6 +15,13 @@
       "when": 1795736929400,
       "tag": "0001_curious_mister_fear",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1795739230902,
+      "tag": "0002_real_ultimates",
+      "breakpoints": true
     }
   ]
 }
